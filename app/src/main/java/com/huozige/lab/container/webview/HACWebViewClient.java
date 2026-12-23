@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.http.SslError;
+import android.os.Looper;
 
 import com.elvishew.xlog.XLog;
 
@@ -24,9 +25,14 @@ import com.huozige.lab.container.platform.AbstractStaticFilesCacheFilter;
 import com.huozige.lab.container.proxy.support.pdf.PDFPreviewActivity;
 import com.huozige.lab.container.utilities.StringConvertUtility;
 
+import org.apache.commons.io.IOUtils;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 处理页面的事件，实现异常处理等功能
@@ -43,6 +49,7 @@ public class HACWebViewClient extends WebViewClient {
     private HttpAuthHandler _authHandler;
 
     private String _hacJsContent;
+    private String _phoenixCompat;
 
     private void loadJsContent() {
         try {
@@ -93,6 +100,11 @@ public class HACWebViewClient extends WebViewClient {
         });
 
         loadJsContent();
+        try (InputStream in = activity.getAssets().open("phoenix_webview_compat.js")) {
+            _phoenixCompat = IOUtils.toString(in, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            XLog.e("读取织启 WebView 兼容脚本失败", e);
+        }
     }
 
     /**
@@ -178,6 +190,9 @@ public class HACWebViewClient extends WebViewClient {
     public void onPageStarted(WebView view, String url, Bitmap favicon) {
         super.onPageStarted(view, url, favicon);
         _alreadyInjected = false;
+        if (_phoenixCompat != null) {
+            view.evaluateJavascript(_phoenixCompat, null);
+        }
         XLog.v("页面加载开始：" + url);
     }
 
@@ -196,6 +211,27 @@ public class HACWebViewClient extends WebViewClient {
         XLog.v("本页面需要HTTP认证，当前没有认证或认证失败，即将弹出认证窗口");
         _authHandler = handler;
         _arc.launch(new Intent(_context, HttpAuthActivity.class));
+    }
+
+    // 旧 WebView 异步执行 evaluateJavascript，缓存或本机返回的入口脚本可能先执行。
+    // 仅在拦截资源的后台线程等待 JS 回调，超时后仍按原路径加载。
+    private void beforeRuntimeLoader(WebView view) {
+        CountDownLatch ready = new CountDownLatch(1);
+        boolean posted = view.post(() -> {
+            if (_context.isDestroyed() || _context.isFinishing()) {
+                ready.countDown();
+                return;
+            }
+            view.evaluateJavascript(_phoenixCompat, result -> ready.countDown());
+        });
+        if (!posted || Looper.myLooper() == Looper.getMainLooper()) return;
+        try {
+            if (!ready.await(500, TimeUnit.MILLISECONDS)) {
+                XLog.w("等待织启兼容脚本超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -220,6 +256,10 @@ public class HACWebViewClient extends WebViewClient {
             // 仅处理HTTP和HTTPS
             schema = (schema == null) ? "" : schema.trim();
             if (schema.equalsIgnoreCase("http") || schema.equalsIgnoreCase("https")) {
+                if (_phoenixCompat != null && !request.isForMainFrame() && "GET".equals(request.getMethod())
+                        && path != null && path.endsWith("/runtime-loader.js")) {
+                    beforeRuntimeLoader(view);
+                }
                 try {
                     // 调用缓存处理器
                     AbstractStaticFilesCacheFilter.CacheHint cacheFile = cacheFilter.filter(request.getUrl());
