@@ -1,0 +1,14 @@
+{
+  "name": "phoenix-webview-compat",
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "node --test compat.test.cjs"
+  },
+  "devDependencies": {
+    "@shim-works/abort-controller": "0.1.0-alpha.0",
+    "core-js": "3.51.0",
+    "core-js-compat": "3.51.0",
+    "esbuild": "0.28.2"
+  }
+}
